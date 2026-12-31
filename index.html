@@ -4423,78 +4423,100 @@ let canvas=arena,engine,aspect=0,cardHash='',lastFrame=0,view='loading',start=0,
 let picked='',soundURL='',song=new Audio(),hadAudio=false,wasPlaying=false;
 let reduceMotion=matchMedia('(prefers-reduced-motion: reduce)').matches;
 let beforeSeek=false,dragging=false,seeked=0;
-/* 内置轻音乐：原创合成，不依赖外部文件。仅在用户未自选本地音乐时播放。 */
+/* 内置轻音乐：原创合成，末尾带尾奏。仅在用户未自选本地音乐时播放。 */
 const music=(()=>{
   let ctx=null,buf=null,buildingP=null,node=null,gain=null,startedAt=0,offsetAt=0,wanted=false;
   const M=m=>440*Math.pow(2,(m-69)/12);
   function impulse(off){
-    const sr=off.sampleRate,len=Math.floor(sr*2.4),b=off.createBuffer(2,len,sr);
+    const sr=off.sampleRate,len=Math.floor(sr*3),b=off.createBuffer(2,len,sr);
     for(let c=0;c<2;c++){
       const d=b.getChannelData(c);
       for(let i=0;i<len;i++){const t=i/len;d[i]=(Math.random()*2-1)*Math.pow(1-t,2.7)}
     }
     return b;
   }
-  function bell(off,dest,t,m,vol){
+  function bell(off,dest,t,m,vol,decay){
     if(t<0)return;
-    const f=M(m);
+    const f=M(m),dc=decay||1.45;
     const g=off.createGain();
     g.gain.setValueAtTime(.0001,t);
-    g.gain.linearRampToValueAtTime(vol,t+.005);
-    g.gain.exponentialRampToValueAtTime(.0007,t+1.45);
+    g.gain.linearRampToValueAtTime(vol,t+.006);
+    g.gain.exponentialRampToValueAtTime(.0006,t+dc);
     const o=off.createOscillator();o.type='sine';o.frequency.value=f;
     const o2=off.createOscillator();o2.type='sine';o2.frequency.value=f*2.005;
-    const g2=off.createGain();g2.gain.value=.16;
-    o.connect(g);o2.connect(g2);g2.connect(g);
-    g.connect(dest);
-    o.start(t);o.stop(t+1.5);o2.start(t);o2.stop(t+1.5);
+    const g2=off.createGain();g2.gain.value=.14;
+    o.connect(g);o2.connect(g2);g2.connect(g);g.connect(dest);
+    o.start(t);o.stop(t+dc+.1);o2.start(t);o2.stop(t+dc+.1);
+  }
+  function pad(off,dest,t,m,vol,atk,sus,rel,end){
+    [-6,6].forEach(function(det){
+      const o=off.createOscillator();o.type='triangle';o.frequency.value=M(m);o.detune.value=det;
+      const g=off.createGain();
+      g.gain.setValueAtTime(.0001,t);
+      g.gain.linearRampToValueAtTime(vol,t+atk);
+      g.gain.setValueAtTime(vol,Math.max(t+atk,sus));
+      g.gain.linearRampToValueAtTime(.0001,Math.min(sus+rel,end));
+      o.connect(g);g.connect(dest);
+      o.start(t);o.stop(Math.min(sus+rel,end)+.1);
+    });
+  }
+  function bass(off,dest,t,m,vol,hold,rel){
+    const o=off.createOscillator();o.type='sine';o.frequency.value=M(m);
+    const g=off.createGain();
+    g.gain.setValueAtTime(.0001,t);
+    g.gain.linearRampToValueAtTime(vol,t+.3);
+    g.gain.setValueAtTime(vol,t+hold);
+    g.gain.linearRampToValueAtTime(.0001,t+hold+rel);
+    o.connect(g);g.connect(dest);
+    o.start(t);o.stop(t+hold+rel+.1);
   }
   function compose(off,dur){
     const master=off.createGain();
     master.gain.setValueAtTime(.0001,0);
     master.gain.exponentialRampToValueAtTime(3,.9);
-    master.gain.setValueAtTime(3,Math.max(1,dur-2.6));
+    master.gain.setValueAtTime(3,Math.max(1,dur-1.5));
     master.gain.exponentialRampToValueAtTime(.002,dur);
     master.connect(off.destination);
     const conv=off.createConvolver();conv.buffer=impulse(off);
-    const wet=off.createGain();wet.gain.value=.5;
+    const wet=off.createGain();wet.gain.value=.52;
     conv.connect(wet);wet.connect(master);
     const bus=off.createGain();bus.gain.value=1;
     bus.connect(master);bus.connect(conv);
-    const chords=[[50,57,62,66],[49,57,64,69],[47,54,59,62],[43,50,55,59],[42,50,57,62],[43,50,55,62],[45,52,57,61],[50,57,62,66]];
+
+    const chords=[[50,57,62,66],[49,57,64,69],[47,54,59,62],[43,50,55,59],[42,50,57,62],[43,50,55,59],[45,52,57,61],[50,57,62,66]];
     const seg=dur/chords.length;
-    chords.forEach(function(ch,i){
-      const t=i*seg;
-      ch.slice(0,3).forEach(function(m){
-        [-6,6].forEach(function(det){
-          const o=off.createOscillator();o.type='triangle';o.frequency.value=M(m);o.detune.value=det;
-          const g=off.createGain();
-          g.gain.setValueAtTime(.0001,t);
-          g.gain.linearRampToValueAtTime(.022,t+Math.min(1.5,seg*.5));
-          g.gain.setValueAtTime(.022,Math.min(dur-.9,t+seg*.8));
-          g.gain.linearRampToValueAtTime(.0001,Math.min(dur,t+seg+1.15));
-          o.connect(g);g.connect(bus);
-          o.start(t);o.stop(Math.min(dur,t+seg+1.2));
-        });
-      });
-      const b=off.createOscillator();b.type='sine';b.frequency.value=M(ch[0]-12);
-      const bg=off.createGain();
-      bg.gain.setValueAtTime(.0001,t);
-      bg.gain.linearRampToValueAtTime(.05,t+.25);
-      bg.gain.setValueAtTime(.05,Math.min(dur-.6,t+seg*.7));
-      bg.gain.linearRampToValueAtTime(.0001,Math.min(dur,t+seg+.5));
-      b.connect(bg);bg.connect(bus);
-      b.start(t);b.stop(Math.min(dur,t+seg+.6));
-    });
     const pat=[0,1,2,1,3,2,1,2];
-    chords.forEach(function(ch,i){
-      const t0=i*seg;
+
+    for(let i=0;i<5;i++){
+      const ch=chords[i],t=i*seg;
+      ch.slice(0,3).forEach(function(m){pad(off,bus,t,m,.022,Math.min(1.5,seg*.5),t+seg*.8,.6,t+seg+.5)});
+      bass(off,bus,t,ch[0]-12,.05,seg*.7,.5);
       for(let s=0;s<8;s++){
-        const t=t0+s*seg/8;
-        if(t>dur-.35)continue;
-        bell(off,bus,t,ch[pat[s]%ch.length]+12,s===0?.085:.055);
+        const bt=t+s*seg/8;
+        if(bt>dur-.35)continue;
+        bell(off,bus,bt,ch[pat[s]%ch.length]+12,s===0?.085:.055,1.45);
       }
-    });
+    }
+
+    /* 尾奏：留白、长音、稀疏三音下行，收在主和弦 */
+    const o1=5*seg;
+    pad(off,bus,o1,50,.024,2.2,o1+seg*1.4,1.2,o1+seg*2);
+    bass(off,bus,o1,43,.038,seg*1.1,.9);
+    bell(off,bus,o1+.55,74,.052,2.6);
+    bell(off,bus,o1+2.35,71,.045,2.8);
+
+    const o2=6*seg;
+    pad(off,bus,o2,52,.022,2.4,o2+seg*1.4,1.2,o2+seg*2);
+    bass(off,bus,o2,45,.034,seg*1.1,.9);
+    bell(off,bus,o2+.65,73,.048,2.7);
+    bell(off,bus,o2+2.5,69,.04,2.9);
+
+    const o3=7*seg;
+    pad(off,bus,o3,50,.028,1.6,dur-1.2,1.1,dur);
+    pad(off,bus,o3,66,.016,2.0,dur-1.2,1.1,dur);
+    bass(off,bus,o3,38,.05,dur-o3-.9,.8);
+    bell(off,bus,o3+.6,78,.055,3.2);
+    bell(off,bus,o3+2.2,74,.045,3.0);
   }
   function ensure(){
     if(buf)return Promise.resolve();
