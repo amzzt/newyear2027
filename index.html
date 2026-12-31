@@ -4423,16 +4423,21 @@ let canvas=arena,engine,aspect=0,cardHash='',lastFrame=0,view='loading',start=0,
 let picked='',soundURL='',song=new Audio(),hadAudio=false,wasPlaying=false;
 let reduceMotion=matchMedia('(prefers-reduced-motion: reduce)').matches;
 let beforeSeek=false,dragging=false,seeked=0;
-/* 内置轻音乐：原创合成，末尾带尾奏。仅在用户未自选本地音乐时播放。 */
+/* 内置轻音乐：原创合成，带渐强与宏大收束。仅在用户未自选本地音乐时播放。 */
 const music=(()=>{
   let ctx=null,buf=null,buildingP=null,node=null,gain=null,startedAt=0,offsetAt=0,wanted=false;
   const M=m=>440*Math.pow(2,(m-69)/12);
-  function impulse(off){
-    const sr=off.sampleRate,len=Math.floor(sr*3),b=off.createBuffer(2,len,sr);
+  function impulse(off,secs){
+    const sr=off.sampleRate,len=Math.floor(sr*(secs||4.2)),b=off.createBuffer(2,len,sr);
     for(let c=0;c<2;c++){
       const d=b.getChannelData(c);
-      for(let i=0;i<len;i++){const t=i/len;d[i]=(Math.random()*2-1)*Math.pow(1-t,2.7)}
+      for(let i=0;i<len;i++){const t=i/len;d[i]=(Math.random()*2-1)*Math.pow(1-t,2.2)*(1-.25*c)}
     }
+    return b;
+  }
+  function noise(off,secs){
+    const sr=off.sampleRate,len=Math.floor(sr*secs),b=off.createBuffer(1,len,sr),d=b.getChannelData(0);
+    for(let i=0;i<len;i++)d[i]=Math.random()*2-1;
     return b;
   }
   function bell(off,dest,t,m,vol,decay){
@@ -4443,42 +4448,73 @@ const music=(()=>{
     g.gain.linearRampToValueAtTime(vol,t+.006);
     g.gain.exponentialRampToValueAtTime(.0006,t+dc);
     const o=off.createOscillator();o.type='sine';o.frequency.value=f;
-    const o2=off.createOscillator();o2.type='sine';o2.frequency.value=f*2.005;
-    const g2=off.createGain();g2.gain.value=.14;
+    const o2=off.createOscillator();o2.type='sine';o2.frequency.value=f*2.004;
+    const g2=off.createGain();g2.gain.value=.13;
     o.connect(g);o2.connect(g2);g2.connect(g);g.connect(dest);
     o.start(t);o.stop(t+dc+.1);o2.start(t);o2.stop(t+dc+.1);
   }
-  function pad(off,dest,t,m,vol,atk,sus,rel,end){
-    [-6,6].forEach(function(det){
+  function pad(off,dest,t,m,vol,atk,hold,rel,end){
+    [-7,7].forEach(function(det){
       const o=off.createOscillator();o.type='triangle';o.frequency.value=M(m);o.detune.value=det;
       const g=off.createGain();
       g.gain.setValueAtTime(.0001,t);
       g.gain.linearRampToValueAtTime(vol,t+atk);
-      g.gain.setValueAtTime(vol,Math.max(t+atk,sus));
-      g.gain.linearRampToValueAtTime(.0001,Math.min(sus+rel,end));
+      g.gain.setValueAtTime(vol,Math.max(t+atk,hold));
+      g.gain.linearRampToValueAtTime(.0001,Math.min(hold+rel,end));
       o.connect(g);g.connect(dest);
-      o.start(t);o.stop(Math.min(sus+rel,end)+.1);
+      o.start(t);o.stop(Math.min(hold+rel,end)+.1);
     });
   }
   function bass(off,dest,t,m,vol,hold,rel){
     const o=off.createOscillator();o.type='sine';o.frequency.value=M(m);
     const g=off.createGain();
     g.gain.setValueAtTime(.0001,t);
-    g.gain.linearRampToValueAtTime(vol,t+.3);
+    g.gain.linearRampToValueAtTime(vol,t+.35);
     g.gain.setValueAtTime(vol,t+hold);
     g.gain.linearRampToValueAtTime(.0001,t+hold+rel);
     o.connect(g);g.connect(dest);
     o.start(t);o.stop(t+hold+rel+.1);
   }
+  function timp(off,dest,t,m,vol){
+    const o=off.createOscillator();o.type='sine';
+    o.frequency.setValueAtTime(M(m)*1.06,t);
+    o.frequency.exponentialRampToValueAtTime(M(m),t+.16);
+    const g=off.createGain();
+    g.gain.setValueAtTime(.0001,t);
+    g.gain.linearRampToValueAtTime(vol,t+.012);
+    g.gain.exponentialRampToValueAtTime(.0006,t+1.15);
+    o.connect(g);g.connect(dest);
+    o.start(t);o.stop(t+1.25);
+    const n=off.createBufferSource();n.buffer=noise(off,.3);
+    const lp=off.createBiquadFilter();lp.type='lowpass';lp.frequency.value=220;
+    const ng=off.createGain();
+    ng.gain.setValueAtTime(.0001,t);
+    ng.gain.linearRampToValueAtTime(vol*.6,t+.008);
+    ng.gain.exponentialRampToValueAtTime(.0005,t+.28);
+    n.connect(lp);lp.connect(ng);ng.connect(dest);
+    n.start(t);n.stop(t+.32);
+  }
+  function riser(off,dest,t0,t1,vol){
+    const n=off.createBufferSource();n.buffer=noise(off,t1-t0+.1);
+    const bp=off.createBiquadFilter();bp.type='bandpass';bp.Q.value=1.1;
+    bp.frequency.setValueAtTime(380,t0);
+    bp.frequency.exponentialRampToValueAtTime(4200,t1);
+    const g=off.createGain();
+    g.gain.setValueAtTime(.0001,t0);
+    g.gain.exponentialRampToValueAtTime(vol,t1-.05);
+    g.gain.linearRampToValueAtTime(.0001,t1+.06);
+    n.connect(bp);bp.connect(g);g.connect(dest);
+    n.start(t0);n.stop(t1+.1);
+  }
   function compose(off,dur){
     const master=off.createGain();
     master.gain.setValueAtTime(.0001,0);
-    master.gain.exponentialRampToValueAtTime(3,.9);
-    master.gain.setValueAtTime(3,Math.max(1,dur-1.5));
-    master.gain.exponentialRampToValueAtTime(.002,dur);
+    master.gain.exponentialRampToValueAtTime(2.25,1.2);
+    master.gain.setValueAtTime(2.25,Math.max(1.2,dur-1.2));
+    master.gain.exponentialRampToValueAtTime(.012,dur);
     master.connect(off.destination);
-    const conv=off.createConvolver();conv.buffer=impulse(off);
-    const wet=off.createGain();wet.gain.value=.52;
+    const conv=off.createConvolver();conv.buffer=impulse(off,4.2);
+    const wet=off.createGain();wet.gain.value=.62;
     conv.connect(wet);wet.connect(master);
     const bus=off.createGain();bus.gain.value=1;
     bus.connect(master);bus.connect(conv);
@@ -4487,36 +4523,63 @@ const music=(()=>{
     const seg=dur/chords.length;
     const pat=[0,1,2,1,3,2,1,2];
 
+    /* 低频鸣响：贯穿到高潮 */
+    const drone=off.createOscillator();drone.type='sine';drone.frequency.value=M(38);
+    const dg=off.createGain();
+    dg.gain.setValueAtTime(.0001,0);
+    dg.gain.linearRampToValueAtTime(.03,6);
+    dg.gain.setValueAtTime(.03,15);
+    dg.gain.linearRampToValueAtTime(.055,18.6);
+    dg.gain.setValueAtTime(.055,19.2);
+    dg.gain.linearRampToValueAtTime(.02,24);
+    drone.connect(dg);dg.connect(master);
+    drone.start(0);drone.stop(24.5);
+
+    /* 前段：两小节稀疏，两小节加厚，一小节渐强 */
     for(let i=0;i<5;i++){
-      const ch=chords[i],t=i*seg;
-      ch.slice(0,3).forEach(function(m){pad(off,bus,t,m,.022,Math.min(1.5,seg*.5),t+seg*.8,.6,t+seg+.5)});
-      bass(off,bus,t,ch[0]-12,.05,seg*.7,.5);
-      for(let s=0;s<8;s++){
-        const bt=t+s*seg/8;
+      const ch=chords[i],t=i*seg,thick=i>=2;
+      pad(off,bus,t,ch[1],.016,Math.min(1.6,seg*.45),t+seg*.85,.7,t+seg+1.4);
+      if(thick)pad(off,bus,t,ch[1]+12,.0075,Math.min(2,seg*.6),t+seg*.85,.9,t+seg+1.6);
+      if(i>=3)pad(off,bus,t,ch[2],.012,1.8,t+seg*.9,.8,t+seg+1.6);
+      bass(off,bus,t,ch[0]-12,i<2?.042:.05,seg*.72,.55);
+      if(i>=2)timp(off,bus,t,38,i<4?.055:.085);
+      if(i===4)timp(off,bus,t+seg*.5,38,.07);
+      const step=i<2?4:8;
+      for(let s=0;s<step;s++){
+        const bt=t+s*seg/step;
         if(bt>dur-.35)continue;
-        bell(off,bus,bt,ch[pat[s]%ch.length]+12,s===0?.085:.055,1.45);
+        const idx=pat[i<2?s*2:s];
+        bell(off,bus,bt,ch[idx%ch.length]+12,i<2?.045:.055,1.5);
       }
     }
+    riser(off,bus,14.6,18.55,.035);
 
-    /* 尾奏：留白、长音、稀疏三音下行，收在主和弦 */
-    const o1=5*seg;
-    pad(off,bus,o1,50,.024,2.2,o1+seg*1.4,1.2,o1+seg*2);
-    bass(off,bus,o1,43,.038,seg*1.1,.9);
-    bell(off,bus,o1+.55,74,.052,2.6);
-    bell(off,bus,o1+2.35,71,.045,2.8);
+    /* 高潮小节：全叠置，铜管式厚度 */
+    const c=5*seg;
+    [38,50,57,62,69].forEach(function(m,k){pad(off,bus,c,m,k===0?.035:.018,1.1,c+seg*.55,.9,c+seg*1.7)});
+    [62,69,74].forEach(function(m){pad(off,bus,c,m+12,.009,1.6,c+seg*.5,1.1,c+seg*1.9)});
+    bass(off,bus,c,26,.075,seg*.6,.9);
+    timp(off,bus,c,38,.115);
+    timp(off,bus,c+seg*.5,38,.085);
+    bell(off,bus,c,78,.06,2.2);
+    bell(off,bus,c+.4,74,.05,2.4);
+    bell(off,bus,c+seg*.5,81,.045,2.2);
 
+    /* 收束：宽和声 + 长低音 + 单音落下 */
     const o2=6*seg;
-    pad(off,bus,o2,52,.022,2.4,o2+seg*1.4,1.2,o2+seg*2);
-    bass(off,bus,o2,45,.034,seg*1.1,.9);
-    bell(off,bus,o2+.65,73,.048,2.7);
-    bell(off,bus,o2+2.5,69,.04,2.9);
+    [45,52,57,64].forEach(function(m,k){pad(off,bus,o2,m,k===0?.022:.014,1.8,o2+seg*.8,1.2,o2+seg*1.8)});
+    bass(off,bus,o2,33,.05,seg*.8,.9);
+    timp(off,bus,o2,45,.05);
+    bell(off,bus,o2+.6,73,.045,2.8);
+    bell(off,bus,o2+2.3,69,.038,3.0);
 
     const o3=7*seg;
-    pad(off,bus,o3,50,.028,1.6,dur-1.2,1.1,dur);
-    pad(off,bus,o3,66,.016,2.0,dur-1.2,1.1,dur);
-    bass(off,bus,o3,38,.05,dur-o3-.9,.8);
-    bell(off,bus,o3+.6,78,.055,3.2);
-    bell(off,bus,o3+2.2,74,.045,3.0);
+    [38,50,57,62,66,69].forEach(function(m,k){pad(off,bus,o3,m,k<2?.026:.015,1.2,dur-1.1,.6,dur)});
+    bass(off,bus,o3,26,.06,dur-o3-.7,.6);
+    timp(off,bus,o3,38,.075);
+    bell(off,bus,o3+.55,78,.055,3.4);
+    bell(off,bus,o3+2.1,74,.042,3.2);
+    bell(off,bus,o3+3.4,69,.03,2.6);
   }
   function ensure(){
     if(buf)return Promise.resolve();
